@@ -1,0 +1,10 @@
+
+.env
+.venv/
+venv/
+__pycache__/
+space_build/
+*.safetensors
+*.bin
+*.pt
+checkpoint-*/
