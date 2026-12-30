@@ -1,7 +1,7 @@
 # Indian Document Extractor
 
 ![Status](https://img.shields.io/badge/status-in%20progress-orange)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/YOUR-USERNAME/YOUR-REPO/blob/main/notebooks/train_on_colab.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ksenghani16/indian-sms-to-json/blob/main/train_on_colab_or_kaggle.ipynb)
 
 Fine-tune a small open language model (Qwen2.5-1.5B-Instruct, LoRA) to turn messy Indian documents
 (UPI SMS, GST invoices, addresses, job posts) into clean JSON, and measure honestly how it compares
@@ -150,7 +150,7 @@ per noise level (clean, light, heavy typos/OCR-style errors). Punctuation-only d
     app.py                web UI (Gradio): extract, check values, and a tab listing what it works on
     grounding.py          removes any value that is not written in the message
     SUPPORTED.md          exactly which messages it works on, with numbers, and what is not supported
-    notebooks/            Colab notebooks: training, and testing an adapter on your messages
+    *.ipynb               Colab notebooks: training, evaluation, API comparison, public-SMS test, demo
 
 ## Quick start
 
@@ -168,7 +168,7 @@ To train for free, open the training notebook with the Colab badge above (runtim
 ## Demo UI
 
     python app.py --fake      # preview the interface only, no model (answers are not real)
-    python app.py             # real model (needs outputs/adapter); on Colab use notebooks/demo_on_colab.ipynb, which runs python app.py --share
+    python app.py             # real model (needs outputs/adapter); on Colab use demo_on_colab.ipynb, which runs python app.py --share
 
 **Public demo link (free):** after uploading the adapter, `python make_space.py --adapter USERNAME/REPO --space USERNAME/NAME --upload` creates a Hugging Face Space (CPU: slow but free).
 
@@ -181,7 +181,7 @@ text (invented dates, wrong numbers); on all saved results it removed only wrong
 
 Fine-tuned v4 against GPT OSS 120B (`openai/gpt-oss-120b`, Groq's free tier, December 2026). The API model was prompted fairly: the labeling rules
 ([LABELING.md](LABELING.md)) as instructions plus 3 worked examples of the same document type from the training data. Same messages, same scorer.
-Reproduce with `notebooks/api_compare_on_colab.ipynb` (`compare_report.py` builds the table).
+Reproduce with `api_compare_on_colab.ipynb` (`compare_report.py` builds the table).
 
 ### 70 hand-written and real messages
 
@@ -233,7 +233,7 @@ Tables for each set are in `results_summary/`. The free-tier API runs were cut o
 - [x] Hand-written and real-message test set (70 messages), scored for base, v2 and v3
 - [x] v4: year-less dates are null, bare reference IDs, ATM and loan-EMI debits, more non-transaction notices (see LABELING.md); retrained and evaluated
 - [x] Third-party public SMS test (68 messages), scored for base, v3 and v4
-- [x] v5 experiment: add public schema-to-JSON examples (suneeldk/text-json) to improve unseen document types: no clear improvement, v4 kept (`notebooks/train_v5_mixed_on_colab.ipynb`)
+- [x] v5 experiment: add public schema-to-JSON examples (suneeldk/text-json) to improve unseen document types: no clear improvement, v4 kept (`train_v5_mixed_on_colab.ipynb`)
 - [ ] Ablation: share of non-transaction training messages (0%, 6%, 12%) and the held-out bill regression
 - [x] Compare against an API model (accuracy, cost, speed): GPT OSS 120B on the free Groq tier, both test sets
 - [ ] Ablations: training-set size, LoRA rank
