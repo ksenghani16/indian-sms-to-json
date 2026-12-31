@@ -1,261 +1,225 @@
-# Indian Document Extractor
+# Indian SMS to JSON
 
-![Status](https://img.shields.io/badge/status-in%20progress-orange)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ksenghani16/indian-sms-to-json/blob/main/train_on_colab_or_kaggle.ipynb)
+[![Try it in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ksenghani16/indian-sms-to-json/blob/main/try_it_in_colab.ipynb)
+[![Model on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Model-Hugging%20Face-yellow)](https://huggingface.co/KhushiSenghani/indian-sms-extractor-lora)
+![License](https://img.shields.io/badge/code%20license-MIT-blue)
 
-Fine-tune a small open language model (Qwen2.5-1.5B-Instruct, LoRA) to turn messy Indian documents
-(UPI SMS, GST invoices, addresses, job posts) into clean JSON, and measure honestly how it compares
-with the untuned model.
+A small language model (Qwen2.5-1.5B-Instruct with a LoRA adapter) that turns **Indian bank and UPI SMS** into clean JSON, and says `null` when something is not in the message.
+It also handles a few other document types (GST invoices, addresses, job posts), but those are only lightly tested. See [SUPPORTED.md](SUPPORTED.md) for exactly what works and what does not.
 
-    schema (the fields you want) + messy text   ->   model   ->   JSON
+```
+Input : Rs.499.00 debited from A/c XX1234 on 03-Nov-26 to SWIGGY. UPI Ref 409381772211.
+Output: {"amount_inr": 499.0, "direction": "debited", "account_last4": "1234", "counterparty": "SWIGGY",
+         "date": "2026-11-03", "upi_ref": "409381772211", "balance_inr": null}
 
-The schema is part of the prompt, so one model can handle document types it never saw in training.
-Every field can be `null`, so the model should say "not in the document" instead of guessing.
+Input : 698141 is OTP for your Myntra login. Valid for 10 mins. Do not share it with anyone.
+Output: every field null (not a transaction)
+```
 
-> **Status: work in progress.** v4 is the current best model (97.1% of third-party public SMS fully correct, up from 76.5% for v3 and 10.3% for the base model),
-> with a known weakness on unseen document types. Next: API-model comparison, publishing. See the [Roadmap](#roadmap).
+The list of fields (the "schema") is part of the prompt, so the same model can be asked for other fields too. Training data is entirely synthetic; the model was tested on hand-written, real and third-party messages.
 
-## Results
+## Try it
 
-Qwen2.5-1.5B-Instruct, LoRA rank 16, 3,000 synthetic training documents, trained on a free Colab GPU (about 2.3 s per message on that GPU).
-Versions: v2 adds missing fields; v3 adds non-transaction messages (OTPs, promos, delivery codes, spam) with all-null answers, more direction wording,
-informal payees; v4 adds year-less dates (answer null), bare reference IDs, ATM withdrawals, loan EMIs, "M/S" payees and more non-transaction
-notices (reminders, autopay, KYC). The labeling rules are in [LABELING.md](LABELING.md).
+**In your browser, free, nothing to install:** click the "Try it in Colab" badge above, set the runtime to a **T4 GPU**, run the three cells, and open the `gradio.live` link that the last cell prints.
+You can paste a message, pick a document type and see the JSON with a per-field check against the message. The link works while that cell is running, so it is temporary; anyone can run their own copy this way.
+Please type only invented or sanitized messages.
 
-### Third-party public SMS test (68 messages: 40 transactions, 28 non-transactions)
+**On your own computer:**
 
-Synthetic bank SMS from a different generator (Hugging Face `4-alokk/flashflow-bank-sms`, filtered; no license stated, so the file is not in this repo).
+```
+pip install -r requirements.txt            # install PyTorch for your hardware first
+python app.py --adapter KhushiSenghani/indian-sms-extractor-lora           # local page at http://127.0.0.1:7860 (slow on CPU)
+python app.py --adapter KhushiSenghani/indian-sms-extractor-lora --share   # also a temporary public link while it runs
+python extract.py --adapter KhushiSenghani/indian-sms-extractor-lora --schema upi_sms --text "Rs.80 paid to chai wala on 14-11-26"
+```
 
-| | Base | v3 | v4 |
+(On Windows PowerShell, `$env:DEVICE="cpu"` forces the CPU if your GPU gives trouble.) The adapter is downloaded from
+[Hugging Face](https://huggingface.co/KhushiSenghani/indian-sms-extractor-lora); a local copy in `outputs/adapter` also works.
+
+## Results at a glance
+
+"Fully correct" means every field of a message is right. The same messages and scorer were used for every row.
+
+| Test set | Base model (no fine-tuning) | **This model (v4)** | GPT OSS 120B (given the labeling rules and 3 examples on every call, free API) |
 |---|---|---|---|
-| Messages fully correct | 7 of 68 (10.3%) | 52 of 68 (76.5%) | **66 of 68 (97.1%)** |
-| Field F1 | 0.623 | 0.933 | 0.987 |
-| Null accuracy | 71.1% | 94.8% | 98.4% |
-| Hallucination rate | 18.8% | 1.5% | 0.0% |
+| 70 hand-written and real messages | 20.0% | **92.9%** | 95.7% |
+| 68 public third-party SMS | 10.3% | **97.1%** | 91.2% |
+| Both sets (138 messages) | 15.2% | **94.9%** | 93.5% |
+| Unseen document types (200 synthetic bills and tickets) | 77.0% | **84.5%** | not run |
 
-v4 fixed 15 messages that v3 got wrong and broke 1. How much to trust this: I wrote the v4 training data after reading v3's mistakes on this very set, so
-it is a development set for v4, and the gain is partly "fixing known failure types". I did not copy its wording, brand names or ATM names, and I checked that
-no test message has a near-duplicate in the training data, but the message types were targeted. It is also synthetic, not real bank SMS. The two v4 misses:
-a payment where the counterparty came back as the bank name, and an autopay mandate notice (labeled all null) where fields were extracted.
+What this shows: a 1.5B model fine-tuned on synthetic data reaches about the accuracy of a 120B model that needs the rules and examples in every prompt (the 1.4-point gap on 138 messages is not statistically significant).
+What it does **not** show: that it is cheaper or faster (estimated cost per 1,000 messages is about the same, and the API answered faster), or that it works on real bank messages at scale.
 
-### 70 hand-written and real messages
+Read the numbers with these caveats:
+- The 97.1% public result is optimistic: that set became a development set for v4 (I read v3's mistakes on it before writing the v4 training data). It is also synthetic, made by someone else's generator.
+- Only 1 of the 20 real SMS in the hand-written set is an actual bank transaction; the rest are OTPs, promotions and notices.
+- The test sets are small (see the intervals in the detailed results).
+- On unseen document types the model is weaker (84.5%; an earlier version scored 90.0%), mainly missing passenger names on tickets and provider names on bills.
 
-| | Base | v2 | v3 | v4 |
+## How it works
+
+1. **Data.** [`generate_data.py`](generate_data.py) writes about 3,000 fake documents (UPI/bank SMS, GST invoices, addresses, job posts, and non-transaction messages such as OTPs and promotions), with typos and OCR-style noise, and
+   with fields randomly left out so that `null` is the right answer. The correct JSON is known by construction. See [DATA.md](DATA.md) and the labeling rules in [LABELING.md](LABELING.md).
+2. **Training.** LoRA (rank 16) on Qwen2.5-1.5B-Instruct, loss only on the JSON answer, about 30 to 40 minutes on a free Colab T4 GPU.
+3. **Testing.** [`evaluate.py`](evaluate.py) scores valid-JSON rate, field F1, exact match, null accuracy (says `null` when the value is missing) and hallucination rate (predicted values that are not written in the message), per schema and per noise level.
+   Electricity bills and train tickets are never trained on, to test unseen document types.
+4. **Safety net.** [`grounding.py`](grounding.py) can remove any value that is not written in the message (invented dates, wrong numbers). On all saved results it removed only wrong values.
+
+## How to run the project
+
+You do not need to retrain anything to use the model. These steps reproduce the work. Beginner-level instructions with troubleshooting are in [SETUP.md](SETUP.md).
+
+**1. Set up**
+
+```
+python -m venv venv
+venv\Scripts\activate                       # Windows (Linux/macOS: source venv/bin/activate)
+pip install -r requirements.txt             # install PyTorch for your hardware first (CPU, NVIDIA or Intel GPU)
+```
+
+**2. Generate the data** (seconds): `python generate_data.py --n_train 3000` creates the `data/` folder: training file and the test files (same schemas, missing fields, non-transaction messages, held-out document types).
+
+**3. Train** (needs a GPU; free on Colab): open `train_on_colab_or_kaggle.ipynb` in Colab with a T4 runtime, upload the repository as a zip when asked, and run the cells in order (smoke test first). Or locally: `python train_lora.py --epochs 2`. The result is a small adapter folder, `outputs/adapter`.
+
+**4. Evaluate**
+
+```
+python evaluate.py --test data/test_heldout.jsonl --backend hf --adapter outputs/adapter      # unseen document types
+python probe.py                                                                               # PASS/FAIL on hand-written messages
+```
+
+Other notebooks: `probe_on_colab.ipynb` (test an adapter on the hand-written and real messages), `public_sms_on_colab.ipynb` (build and score the third-party public set with `import_public_sms.py`),
+`api_compare_on_colab.ipynb` (compare with an API model; needs a free Groq key stored as a Colab secret), `train_v5_mixed_on_colab.ipynb` (the experiment with extra public data).
+Re-score saved results after changing the scorer with `python rescore.py`.
+
+**5. Use it:** the commands under "Try it" above. **6. Publish (optional):** `python upload_to_hf.py --repo USERNAME/NAME` uploads the adapter and [MODEL_CARD.md](MODEL_CARD.md) to Hugging Face
+(needs a write token in `HF_TOKEN`). Note that free Hugging Face accounts cannot host Gradio Spaces, so `make_space.py` needs a PRO subscription.
+
+## What it works on, in short
+
+- **Strong:** Indian bank and UPI SMS (debits, credits, card spends, ATM withdrawals, loan EMIs, English and Hinglish) and non-transaction messages that must return nothing (OTPs, promotions, delivery codes, spam, reminders).
+- **Lightly tested:** GST invoices, addresses, job posts (4 to 5 hand-written examples each).
+- **Experimental:** electricity bills and train tickets (never trained on).
+- **Not supported:** images, scans and PDFs; Indian-language scripts; several transactions in one message; invoice line items; refunds and wallet messages; dates without a year (returned as `null` on purpose).
+
+Details, numbers and known mistakes: [SUPPORTED.md](SUPPORTED.md).
+
+## Detailed results
+
+<details>
+<summary>68 public third-party SMS (40 transactions, 28 non-transactions)</summary>
+
+Synthetic bank SMS from a different generator (Hugging Face `4-alokk/flashflow-bank-sms`, filtered; no license stated, so the file is not in this repository; rebuild it with `import_public_sms.py`).
+
+| | Base | v3 | v4 | GPT OSS 120B |
 |---|---|---|---|---|
-| Messages fully correct | 14 (20.0%) | 39 (55.7%) | 66 (94.3%) | 65 (92.9%) |
-| Field F1 | 0.729 | 0.902 | 0.979 | 0.979 |
-| Null accuracy | 70.9% | 87.0% | 99.3% | 98.9% |
-| Hallucination rate | 18.3% | 0.4% | 0.0% | 0.0% |
+| Messages fully correct | 7 (10.3%) | 52 (76.5%) | **66 (97.1%)** | 62 (91.2%) |
+| Field F1 | 0.623 | 0.933 | 0.987 | 0.987 |
+| Null accuracy | 71.1% | 94.8% | 98.4% | 99.6% |
+| Hallucination rate | 18.8% | 1.5% | 0.0% | n/a |
 
-v3 and v4 differ by one message. The 8 OTP/promo messages and the 33 starter messages informed the data design (development set). The 20 real SMS were
-collected after the v3 data was written, but 19 of them are non-transactions, so they test rejecting junk much more than extracting real bank messages.
-Remaining misses: an NEFT payment (counterparty came back as "NEFT"), two direction phrasings that v4 got wrong ("bheje", "payment ... was successful"),
-and two debatable labels (a booking date in an India Post message, a masked bank reference).
+Five of the API's six misses are one convention: it returned `null` for a reference labeled `TID`, `RRN` or `ref: Ref ...` (reading `upi_ref` literally). I clarified the rule in LABELING.md after the run.
+v4's two misses: the bank's name returned for the payee "Vi Recharge", and fields extracted from an autopay "Mandate Set" notice.
+</details>
 
-### Held-out schemas (electricity bills, train tickets; never trained on; 200 documents, identical for every version)
+<details>
+<summary>70 hand-written and real messages</summary>
 
-| | Base | v2 | v3 | v4 |
-|---|---|---|---|---|
-| Exact match | 77.0% | 90.0% | 83.0% | 84.5% |
-| Field F1 | 0.956 | 0.978 | 0.969 | 0.976 |
+| | Base | v2 | v3 | v4 | GPT OSS 120B |
+|---|---|---|---|---|---|
+| Messages fully correct | 14 (20.0%) | 39 (55.7%) | 66 (94.3%) | 65 (92.9%) | 67 (95.7%) |
+| Field F1 | 0.729 | 0.902 | 0.979 | 0.979 | 0.991 |
+| Null accuracy | 70.9% | 87.0% | 99.3% | 98.9% | 100% |
+| Hallucination rate | 18.3% | 0.4% | 0.0% | 0.0% | n/a |
 
-Adding non-transaction examples (v3, v4) made the model more willing to answer `null` on unfamiliar schemas: train tickets lose the passenger name
-(15 of 200 documents for v4) and bills lose the provider (8 of 200). v4 is within noise of v3, and both are below v2. The trade-off is real: much better on
-junk messages and real bank wording, weaker on unseen document types.
+The 8 OTP/promo messages and the 33 starter messages informed the data design (development set). The 20 real SMS were collected after the v3 data was written.
+v4 and the 120B model disagree on 8 messages (the API alone right on 5, v4 alone on 3). v4 misses: an NEFT payee, two direction phrasings, and two debatable labels.
+</details>
 
-### Synthetic test sets from this repo's generator (v4 only; optimistic, same templates as training)
+<details>
+<summary>Unseen document types (200 synthetic bills and tickets, identical for every version)</summary>
 
-| Test set (200 each) | Base exact match | v4 exact match |
+| | Base | v2 | v3 | v4 | v5 (not adopted) |
+|---|---|---|---|---|---|
+| Exact match | 77.0% | 90.0% | 83.0% | 84.5% | 87.5% |
+| Field F1 | 0.956 | 0.978 | 0.969 | 0.976 | 0.979 |
+
+Adding non-transaction examples (v3, v4) made the model more willing to answer `null` on unfamiliar schemas, so passenger names on tickets (16 of 200 missing for v5) and bill providers are lost more often.
+</details>
+
+<details>
+<summary>Synthetic sets from this repository's generator (optimistic: same templates as training)</summary>
+
+| Test set (200 each) | Base | v4 |
 |---|---|---|
 | Same schemas as training | 32.5% | 98.5% |
 | 2+ missing fields | 29.5% | 98.5% |
 | Non-transaction messages | 39.5% | 100% |
+</details>
 
-### v5 experiment: add public schema-to-JSON data (not adopted)
+<details>
+<summary>API comparison: accuracy, speed and estimated cost</summary>
 
-Tested whether mixing up to 1,500 public examples from `suneeldk/text-json` (Apache-2.0, English, many schemas) into the training data helps on unseen document types. Schemas about the held-out
-types (bills, tickets) and about types already in the synthetic data (bank/UPI, invoices, addresses, job posts) were removed first. Everything else was identical to v4 (same test files).
+GPT OSS 120B (`openai/gpt-oss-120b`, Groq free tier, December 2026) was prompted fairly: the labeling rules plus 3 worked examples of the same document type, on every call (about 1,400 to 1,500 input tokens per message; the fine-tuned model needs only the message).
 
-| Test | v4 | v5 (with public data) |
+| | Fine-tuned v4 | GPT OSS 120B |
 |---|---|---|
-| Held-out schemas, exact match (200 documents) | 84.5% | 87.5% |
-| Held-out schemas, field F1 | 0.976 | 0.979 |
-| 70 hand-written and real messages, fully correct | 92.9% (65) | 94.3% (66) |
-| 68 public third-party SMS, fully correct | 97.1% (66) | 94.1% (64) |
-| Synthetic same-schema / missing-field / non-transaction (200 each) | 98.5% / 98.5% / 100% | 98.0% / 98.0% / 99.5% |
+| Seconds per message | 2.2 to 2.3 (Colab T4, one at a time) | 0.3 to 0.4 (Groq, over the network) |
+| Estimated cost per 1,000 messages | $0.25 to $0.26 | $0.28 |
 
-Result: no clear improvement. The held-out gain (+3 points) is within noise (about 82% to 91% for v5 and 79% to 89% for v4, 95% intervals), and it is mostly bill providers; the train-ticket passenger name is still missed in 16 of 200 documents (15 for v4).
-On real-style messages v5 fixed 2 messages and broke 1 on the 70-message set, and lost 2 on the public set (it again extracted an amount from a promotion and from an EMI reminder, and returned the bank's name as a payee).
-**v4 stays the final model**: simpler (no external data) and best on the public set. Reported here because a negative result is still a result.
+The API cost uses Groq's list price ($0.15 / $0.60 per million input / output tokens as reported by price trackers; confirm on groq.com/pricing); the local cost assumes a rented GPU at $0.40 per hour handling one message at a time. Speed is not comparable (different hardware).
+Tables: [results_summary/](results_summary/). Run it with `api_compare_on_colab.ipynb`.
+</details>
 
-## Version history (what was changed and what the evidence was)
+<details>
+<summary>v5 experiment: public schema-to-JSON data mixed into training (not adopted)</summary>
+
+Added up to 1,500 filtered examples from `suneeldk/text-json` (Apache-2.0) to see if unseen document types improve. Schemas about the held-out types and about types already in the data were removed first.
+
+| Test | v4 | v5 |
+|---|---|---|
+| Unseen types, exact match | 84.5% | 87.5% |
+| 70 hand-written and real messages | 92.9% | 94.3% |
+| 68 public SMS | 97.1% | 94.1% |
+| Synthetic same-schema / missing / non-transaction | 98.5 / 98.5 / 100% | 98.0 / 98.0 / 99.5% |
+
+No clear improvement (the unseen-types gain is within noise), so v4 stays the final model. Details: [results_summary/v5_vs_v4.md](results_summary/v5_vs_v4.md).
+</details>
+
+## Version history
 
 | Version | What changed | Evidence |
 |---|---|---|
-| Base | no fine-tuning (Qwen2.5-1.5B-Instruct) | 20.0% of 70 hand-written messages fully correct, 10.3% of 68 public messages |
-| v1 | first LoRA fine-tune on 4 synthetic document types | synthetic tests looked excellent (held-out 94.5% exact), but manual probes found invented dates and a balance copied into the account field |
-| v2 | every field nullable, missing fields in the data, date-aware scoring | 55.7% of 70 messages; held-out 90.0% |
-| v3 | non-transaction messages (OTPs, promos) with all-null answers, direction wording, informal payees | 94.3% of 70 messages; 76.5% of 68 public; held-out 83.0% |
-| **v4 (final, published)** | year-less dates are null, bare reference IDs, ATM and EMI debits, "M/S" payees, more notices | 92.9% of 70 messages; **97.1% of 68 public**; held-out 84.5% |
-| v5 (experiment, not adopted) | v4 data plus up to 1,500 public schema-to-JSON examples | 94.3% of 70; 94.1% of 68 public; held-out 87.5%: no clear improvement |
-
-Each version was scored on the same fixed test files (the held-out and synthetic sets are identical across versions; the hand-written and public message sets are fixed).
-The 8 OTP/promo messages, the starter messages and the public set informed later versions' data design, so they are development sets; see the caveats above.
-
-## What I found by testing it by hand (v1)
-
-After the first training run, I tried messages that did not match my templates:
-
-- A UPI alert with **no date** came back with an **invented date**.
-- A message with **no account number** came back with the **balance copied into `account_last4`**.
-
-**Cause:** in v1 training data most fields were always present, so the model never learned that `null` is a
-valid answer. My scorer also skipped dates, so it did not catch this.
-
-**Fix (v2):** every field can be missing (about 26% of training fields are null), a `test_missing` set measures
-it, more UPI wording variety was added, and the scorer now checks that a predicted date's day, month and
-year appear in the document. Both failures are gone in the hand-written check above.
-
-## Metrics
-
-Valid-JSON rate, field-level precision/recall/F1, exact match, null accuracy (says `null` when the value is
-missing) and hallucination rate (predicted values not supported by the document). Reported per schema and
-per noise level (clean, light, heavy typos/OCR-style errors). Punctuation-only differences (`Pune Jn.` vs
-`Pune Jn`) are not counted as errors.
-
-## Project structure
-
-    schemas.py            document types and the exact prompt format
-    generate_data.py      synthetic documents + correct JSON, random missing fields
-    noise.py              typos, OCR-style errors, odd line breaks
-    train_lora.py         LoRA fine-tuning
-    evaluate.py           scores a model on a test file
-    metrics.py            scoring maths
-    modeling.py           model loading (Intel XPU / NVIDIA / CPU)
-    extract.py            run the model on one document
-    compare_report.py     accuracy, speed and estimated cost: your model vs an API model
-    probe.py              test your own messages; save them as a hand-written test set
-    rescore.py            re-score saved results after changing metrics.py
-    results_summary/      the two API-comparison tables (small markdown files)
-    MODEL_CARD.md         model card for the Hugging Face adapter repo
-    upload_to_hf.py       upload the adapter and model card to Hugging Face
-    import_text_json.py   mix a public schema-to-JSON dataset (suneeldk/text-json, Apache-2.0) into the training data (v5 experiment)
-    make_space.py         package the web UI as a free Hugging Face Space (public demo link)
-    DATA.md               what data was used, what public data exists, and why synthetic
-    LABELING.md           the labeling rules for training data and test messages
-    import_public_sms.py  build an outside test set from a third-party synthetic SMS dataset (do not commit its output)
-    my_probes_starter.jsonl   33 hand-written test messages (never used for training)
-    nontransaction_probes.jsonl   8 real OTP/promo messages, sanitised (test only)
-    real_sms_probes.jsonl     20 more real messages, sanitised (test only)
-    app.py                web UI (Gradio): extract, check values, and a tab listing what it works on
-    grounding.py          removes any value that is not written in the message
-    SUPPORTED.md          exactly which messages it works on, with numbers, and what is not supported
-    *.ipynb               Colab notebooks: training, evaluation, API comparison, public-SMS test, demo
-
-## Quick start
-
-    pip install -r requirements.txt            # install PyTorch for your hardware first
-    python generate_data.py --n_train 3000
-    python evaluate.py --test data/test_heldout.jsonl --backend hf     # base model scores
-    python train_lora.py --epochs 2            # use a GPU; see the Colab notebook
-    python evaluate.py --test data/test_heldout.jsonl --backend hf --adapter outputs/adapter
-    python probe.py                            # PASS/FAIL on hand-written messages
-    python extract.py --schema upi_sms --text "Rs.499.00 debited from A/c XX1234 on 03-Nov-26 to SWIGGY."
-
-Detailed beginner instructions and troubleshooting: [SETUP.md](SETUP.md).
-To train for free, open the training notebook with the Colab badge above (runtime type: GPU).
-
-## Demo UI
-
-    python app.py --fake      # preview the interface only, no model (answers are not real)
-    python app.py             # real model (needs outputs/adapter); on Colab use demo_on_colab.ipynb, which runs python app.py --share
-
-**Public demo link (free):** after uploading the adapter, `python make_space.py --adapter USERNAME/REPO --space USERNAME/NAME --upload` creates a Hugging Face Space (CPU: slow but free).
-
-The app has two tabs: **Extract** (pick a document type, paste a message, see the JSON and a per-field check against the message) and
-**What it works on** ([SUPPORTED.md](SUPPORTED.md)). Document types are labeled by how well they were tested; unsupported input
-(Indian-language scripts, very long text) shows a warning. The "check against the message" option removes any value that is not written in the
-text (invented dates, wrong numbers); on all saved results it removed only wrong values, never a correct one.
-
-## API comparison
-
-Fine-tuned v4 against GPT OSS 120B (`openai/gpt-oss-120b`, Groq's free tier, December 2026). The API model was prompted fairly: the labeling rules
-([LABELING.md](LABELING.md)) as instructions plus 3 worked examples of the same document type from the training data. Same messages, same scorer.
-Reproduce with `api_compare_on_colab.ipynb` (`compare_report.py` builds the table).
-
-### 70 hand-written and real messages
-
-| | Base 1.5B | Fine-tuned v4 (1.5B) | GPT OSS 120B (rules + 3 examples) |
-|---|---|---|---|
-| Messages fully correct | 14 (20.0%) | 65 (92.9%) | 67 (95.7%) |
-| Field F1 | 0.729 | 0.979 | 0.991 |
-| Null accuracy | 70.9% | 98.9% | 100% |
-| Input tokens per message | - | short (message only) | about 1,477 (rules and examples every time) |
-| Seconds per message | 2.8 | 2.2 (Colab T4) | 0.3 (Groq, over the network) |
-| Estimated cost per 1,000 messages | - | $0.25 | $0.28 |
-
-The 2-message gap between v4 and the 120B model is within noise: they disagree on 8 messages (the API alone was right on 5, v4 alone on 3).
-The API model missed two 2-digit-year dates ("14-11-26") and one house number; v4 missed the NEFT counterparty, two direction phrasings and two debatable labels.
-Costs are estimates: the API cost uses Groq's list price ($0.15 / $0.60 per million input / output tokens, as reported by price trackers; confirm on groq.com/pricing)
-and the local cost assumes a rented GPU at $0.40 per hour processing one message at a time. Speed is not comparable (different hardware).
-
-What this supports (across both sets): a 1.5B model fine-tuned on synthetic data reaches about the accuracy of a 120B model that is given the rules and examples on every call, with a much shorter prompt, and it can run locally and offline.
-It does not show the model is cheaper or faster.
-
-### 68 public third-party SMS
-
-| | Base 1.5B | Fine-tuned v4 (1.5B) | GPT OSS 120B (rules + 3 examples) |
-|---|---|---|---|
-| Messages fully correct | 7 (10.3%) | 66 (97.1%) | 62 (91.2%) |
-| Field F1 | 0.623 | 0.987 | 0.987 |
-| Null accuracy | 71.1% | 98.4% | 99.6% |
-| Input tokens per message | - | short (message only) | about 1,410 |
-| Seconds per message | 2.9 | 2.3 (Colab T4) | 0.4 (Groq, over the network) |
-| Estimated cost per 1,000 messages | - | $0.26 | $0.28 |
-
-v4 was right on 6 messages the API got wrong; the API was right on 2 that v4 got wrong. Five of the API's six misses are one convention: it returned `null` for a reference number labeled
-`TID`, `RRN` or `ref: Ref ...`, reading the field name `upi_ref` literally. The fine-tuned model learned from its training data that any transaction reference counts, and the written rules did not say so
-(I added this rule to LABELING.md after the run, so the API result above used the earlier rules and would probably be higher with the clarified rule). v4 missed a payee (it returned the bank's name for "Vi Recharge") and extracted fields from a "Mandate Set" notice.
-Caveat: this set was a development set for v4 (I read v3's mistakes on it before writing the v4 data), which favors v4.
-
-### Both sets together (138 messages)
-
-Fine-tuned v4: 131 fully correct (94.9%, 95% interval about 90% to 97.5%). GPT OSS 120B: 129 (93.5%, about 88% to 96.5%). The difference is not significant.
-Tables for each set are in `results_summary/`. The free-tier API runs were cut off once by rate limits and finished with the resume option; the first, incomplete public run is not reported.
-
-## Roadmap
-
-- [x] Synthetic data generator with noise (4 training + 2 held-out document types)
-- [x] LoRA training and evaluation pipeline
-- [x] v1 results and failure analysis from manual testing
-- [x] v2: missing fields, more wording variety, date-aware scoring; retrained and evaluated
-- [x] v3: non-transaction messages (OTPs, promos) with all-null answers, more direction wording, informal payees; retrained and evaluated
-- [x] Hand-written and real-message test set (70 messages), scored for base, v2 and v3
-- [x] v4: year-less dates are null, bare reference IDs, ATM and loan-EMI debits, more non-transaction notices (see LABELING.md); retrained and evaluated
-- [x] Third-party public SMS test (68 messages), scored for base, v3 and v4
-- [x] v5 experiment: add public schema-to-JSON examples (suneeldk/text-json) to improve unseen document types: no clear improvement, v4 kept (`train_v5_mixed_on_colab.ipynb`)
-- [ ] Ablation: share of non-transaction training messages (0%, 6%, 12%) and the held-out bill regression
-- [x] Compare against an API model (accuracy, cost, speed): GPT OSS 120B on the free Groq tier, both test sets
-- [ ] Ablations: training-set size, LoRA rank
-- [ ] Publish adapter and dataset on Hugging Face
+| Base | no fine-tuning | 20.0% of 70 messages, 10.3% of 68 public messages |
+| v1 | first LoRA fine-tune on 4 synthetic document types | synthetic tests looked excellent, but manual probes found invented dates and a balance copied into the account field |
+| v2 | every field nullable, missing fields in the data, date-aware scoring | 55.7% of 70 messages; unseen types 90.0% |
+| v3 | non-transaction messages with all-null answers, direction wording, informal payees | 94.3% of 70; 76.5% of 68 public; unseen types 83.0% |
+| **v4 (final)** | year-less dates are null, bare reference IDs, ATM and EMI debits, "M/S" payees, more notices | 92.9% of 70; **97.1% of 68 public**; unseen types 84.5% |
+| v5 (experiment) | v4 data plus public schema-to-JSON examples | 94.3% of 70; 94.1% of 68 public; unseen types 87.5%: not adopted |
 
 ## Limitations
 
-- All training data is **synthetic**. GSTINs and pincodes are well-formed but fake. No real personal documents are used.
-- Dates are read **day first** (12/11/2026 means 12 November), following the generator's convention.
-- Synthetic test sets share templates with the training data, so their scores are optimistic.
-- The public SMS test became a development set for v4 (I read v3's errors on it before writing the v4 data), so its 97.1% is optimistic.
-- The hand-written test is small (70 messages), and only 1 of the 20 real SMS is a transaction.
-- Held-out schemas are a weak spot: train tickets (passenger names) and, since v3, electricity bills (provider).
+- All training data is **synthetic**. GSTINs, names and numbers are fake; no real personal documents are used.
+- Dates are read **day first**, and a date without a year is `null`.
+- Test sets are small, and synthetic test sets share templates with the training data, so their scores are optimistic.
+- Weak on document types it was not trained on, and only one real bank transaction was tested.
+- The hand-written messages in this repository are sanitized real SMS and invented ones; the third-party public set is not included.
 - Not for legal, tax or financial decisions without human review.
 
-## Notes
+## Project structure
 
-- Training was done on a free Colab GPU. Integrated Intel Arc graphics could run models, but training on it failed,
-  and for a 0.5B model on 5 test documents the CPU was faster than the GPU (7.7 s vs 17.9 s per document). That is a
-  very small sample, so treat it as a rough observation.
-- Base model: [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct). Check its license before reusing the fine-tuned weights.
+```
+Model and data      schemas.py  generate_data.py  noise.py  train_lora.py  modeling.py  grounding.py
+Evaluation          evaluate.py  metrics.py  probe.py  rescore.py  compare_report.py  import_public_sms.py  import_text_json.py
+Use                 app.py (web UI)  extract.py (one message)
+Publishing          upload_to_hf.py  make_space.py  MODEL_CARD.md
+Test messages       my_probes_starter.jsonl  nontransaction_probes.jsonl  real_sms_probes.jsonl
+Notebooks (Colab)   try_it_in_colab  demo_on_colab  train_on_colab_or_kaggle  train_v5_mixed_on_colab  probe_on_colab  public_sms_on_colab  api_compare_on_colab
+Documentation       README.md  SETUP.md  SUPPORTED.md  DATA.md  LABELING.md  results_summary/
+```
 
-## License
+## Credits and license
 
-To be added.
+- Base model: [Qwen/Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) (Apache 2.0). The adapter is a derivative; follow the base model's terms.
+- Third-party data, used only as an outside test or experiment: `4-alokk/flashflow-bank-sms` (no license stated) and `suneeldk/text-json` (Apache 2.0).
+- Code in this repository: MIT, see [LICENSE](LICENSE).
